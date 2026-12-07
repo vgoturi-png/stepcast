@@ -1,17 +1,18 @@
 {
   "name": "screen-recorder-agent",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Local-first screen recorder with a recording library and SQLite catalog",
   "main": "src/main/main.js",
   "private": true,
   "scripts": {
     "start": "electron .",
-    "test": "node --test tests/storage.test.js tests/media.test.js tests/crop.test.js",
+    "test": "node --test tests/storage.test.js tests/media.test.js tests/crop.test.js tests/features.test.js",
     "dist": "electron-builder --win nsis --publish never",
     "dist:portable": "electron-builder --win portable --publish never"
   },
   "license": "UNLICENSED",
   "dependencies": {
+    "docx": "^9.16.2",
     "ffmpeg-static": "5.3.0",
     "sql.js": "1.17.0"
   },

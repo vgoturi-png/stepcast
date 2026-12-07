@@ -4,7 +4,7 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 const ACTIONS = new Set(['start', 'pause', 'shot', 'stop', 'show', 'close', 'settings']);
-const SETTINGS = new Set(['quality', 'mic', 'sysaudio', 'webcam']);
+const SETTINGS = new Set(['quality', 'mic', 'sysaudio', 'webcam', 'stepmode']);
 
 contextBridge.exposeInMainWorld('controlApi', {
   action: (name) => {

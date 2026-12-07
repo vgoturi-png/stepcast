@@ -9,6 +9,8 @@ const { pathToFileURL } = require('url');
 const ffmpegPath = require('ffmpeg-static').replace('app.asar', 'app.asar.unpacked');
 const storage = require('./storage');
 const media = require('./media');
+const { startStepSession } = require('./steps');
+const guide = require('./guide');
 
 const E2E_TEST = process.argv.includes('--e2e'); // records a short clip through the real UI, then checks the library
 const E2E_MIC = process.argv.includes('--e2e-mic'); // also ticks Microphone, using Chromium's fake audio device
@@ -18,6 +20,7 @@ if (E2E_MIC) {
   app.commandLine.appendSwitch('use-fake-device-for-media-stream');
   app.commandLine.appendSwitch('use-fake-ui-for-media-stream');
 }
+const E2E_STEPS = process.argv.includes('--e2e-steps'); // also checks Step mode, guide export and trim
 const SMOKE_TEST = process.argv.includes('--smoke') || E2E_TEST;
 const WINDOW_TITLE = 'Stepcast';
 
@@ -66,6 +69,7 @@ function toRendererRecording(rec) {
     durationMs: rec.durationMs,
     sizeBytes: rec.sizeBytes,
     screenshotCount: rec.screenshotCount,
+    stepCount: rec.stepCount,
     exists: rec.exists,
     fileUrl: rec.exists ? fileUrl(rec.filePath) : null,
     thumbnailUrl: rec.thumbnailPath && fs.existsSync(rec.thumbnailPath) ? fileUrl(rec.thumbnailPath) : null,
@@ -218,7 +222,7 @@ function registerIpc() {
 
   // Quick settings changed in the side panel; the app applies them to the recording form.
   ipcMain.on('control:set', (_e, payload) => {
-    const allowed = new Set(['quality', 'mic', 'sysaudio', 'webcam']);
+    const allowed = new Set(['quality', 'mic', 'sysaudio', 'webcam', 'stepmode']);
     if (!allowed.has(payload?.key) || !win || win.isDestroyed()) return;
     win.webContents.send('control:set', { key: payload.key, value: payload.value });
   });
@@ -277,7 +281,111 @@ function registerIpc() {
     lib.linkSession(payload.session, rec.id);
     // 5) Convert to MP4 in the background; the recording is already usable as WebM.
     queueMp4Conversion({ lib, recordingId: rec.id, webmPath, base, crop: payload.crop || null, durationMs: payload.durationMs });
-    return { recording: toRendererRecording(rec), warning, converting: true };
+    return { recording: toRendererRecording(lib.getRecording(rec.id)), warning, converting: true }; // re-read: now includes linked steps
+  });
+
+  // ---------- step mode ----------
+  // Watches mouse clicks only between steps:start and steps:stop, which the app calls around a recording.
+  ipcMain.handle('steps:start', async (_e, payload) => {
+    const session = String(payload?.session || '');
+    if (!/^[\w-]{8,64}$/.test(session)) throw new Error('Invalid session.');
+    await stopStepSession();
+    const lib = requireLibrary();
+    let count = 0;
+    stepSession = startStepSession({
+      dir: path.join(lib.dirs.screenshots, 'Steps', session),
+      ownPid: process.pid,
+      onStep: (step) => {
+        lib.addStep({ ...step, session, filePath: step.file });
+        count += 1;
+        if (win && !win.isDestroyed()) win.webContents.send('steps:count', count);
+      },
+    });
+    try {
+      await stepSession.ready;
+    } catch (err) {
+      await stopStepSession();
+      throw err;
+    }
+  });
+  ipcMain.handle('steps:begin', () => stepSession?.begin());
+  ipcMain.handle('steps:pause', () => stepSession?.pause());
+  ipcMain.handle('steps:resume', () => stepSession?.resume());
+  ipcMain.handle('steps:stop', () => stopStepSession());
+
+  // ---------- guides ----------
+  const guideData = (id) => {
+    const lib = requireLibrary();
+    const rec = recordingOrThrow(id);
+    return {
+      guide: lib.getGuide(rec.id),
+      screenshotCount: rec.screenshotCount,
+      steps: lib.listSteps(rec.id).map((s) => ({
+        id: s.id,
+        caption: s.caption,
+        included: s.included,
+        takenAtMs: s.takenAtMs,
+        windowTitle: s.windowTitle,
+        imageUrl: fs.existsSync(s.filePath) ? fileUrl(s.filePath) : null,
+      })),
+    };
+  };
+  ipcMain.handle('guide:get', (_e, payload) => guideData(payload.id));
+  ipcMain.handle('guide:save', (_e, payload) => requireLibrary().saveGuide(Number(payload.id), payload.guide || {}));
+  ipcMain.handle('guide:step', (_e, payload) => requireLibrary().updateStep(Number(payload.stepId), payload.change || {}));
+  ipcMain.handle('guide:fromScreenshots', (_e, payload) => {
+    requireLibrary().stepsFromScreenshots(recordingOrThrow(payload.id).id);
+    return guideData(payload.id);
+  });
+  ipcMain.handle('guide:export', async (_e, payload) => {
+    const lib = requireLibrary();
+    const rec = recordingOrThrow(payload.id);
+    const file = await guide.exportGuide({
+      format: String(payload.format),
+      outDir: lib.dirs.documentation,
+      guide: lib.getGuide(rec.id),
+      steps: lib.listSteps(rec.id).filter((s) => s.included),
+    });
+    return { filePath: file };
+  });
+  ipcMain.handle('guide:reveal', (_e, payload) => {
+    const file = String(payload.filePath || '');
+    if (storage.isInside(requireLibrary().dirs.documentation, file) && fs.existsSync(file)) shell.showItemInFolder(file);
+  });
+
+  // ---------- trim ----------
+  // Saves the chosen part as a new recording. The original is only read.
+  ipcMain.handle('library:trim', async (_e, payload) => {
+    await mp4Queue; // a recording still being converted is trimmed from its finished MP4
+    const lib = requireLibrary();
+    const rec = recordingOrThrow(payload.id);
+    if (!rec.exists) throw new Error('The video file is missing from the storage folder.');
+    const start = Number(payload.start);
+    const length = rec.durationMs / 1000;
+    const end = Math.min(Number(payload.end), length || Number(payload.end));
+    if (!(start >= 0) || !(end - start >= 0.5)) throw new Error('Choose an end time at least half a second after the start.');
+
+    const title = `${rec.title} (trimmed)`;
+    const base = storage.sanitizeName(title);
+    const filePath = storage.uniquePath(lib.dirs.recordings, base, '.mp4');
+    const result = await media.trimVideo(ffmpegPath, rec.filePath, filePath, start, end);
+    let thumbnailPath = storage.uniquePath(lib.dirs.thumbnails, base, '.jpg');
+    try {
+      await media.makeThumbnail(ffmpegPath, filePath, thumbnailPath);
+    } catch (err) {
+      console.error('Thumbnail failed:', err.message);
+      thumbnailPath = null;
+    }
+    const saved = lib.addRecording({
+      title,
+      filePath,
+      format: 'mp4',
+      resolution: rec.resolution,
+      sourceName: rec.sourceName,
+      durationMs: (result.end - result.start) * 1000,
+      thumbnailPath,
+    });
+    return { recording: toRendererRecording(saved), mode: result.mode, start: result.start };
   });
 
   ipcMain.handle('screenshot:save', (_e, payload) => {
@@ -372,6 +480,15 @@ function registerIpc() {
 
 // ---------- window ----------
 
+// ---------- step mode session ----------
+let stepSession = null;
+
+async function stopStepSession() {
+  const current = stepSession;
+  stepSession = null;
+  if (current) await current.stop();
+}
+
 // ---------- keyboard shortcuts ----------
 // Work from any app: Alt+S starts or stops, Alt+Q pauses or resumes.
 function registerShortcuts() {
@@ -393,7 +510,7 @@ function registerShortcuts() {
 let controlWin = null;
 let controlInfo = { state: 'idle', elapsedMs: 0, message: '', settings: null };
 const CONTROL_WIDTH = 200;
-const CONTROL_HEIGHT = 440;
+const CONTROL_HEIGHT = 476;
 let panelDismissed = false; // true after the user closes the panel; reset when the app is hidden again
 
 // Bottom-right corner of the main screen, above the taskbar.
@@ -566,6 +683,7 @@ function createWindow() {
         })`);
         console.log('SMOKE_RESULT ' + JSON.stringify(result));
         if (E2E_TEST) {
+          const clicker = E2E_STEPS ? e2eClickWhenRecording() : null;
           const flow = await win.webContents.executeJavaScript(`(async () => {
             const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
             const msg = () => document.querySelector('#record-msg').textContent;
@@ -575,11 +693,13 @@ function createWindow() {
             document.querySelector('#source').selectedIndex = idx;
             document.querySelector('#mic').checked = ${E2E_MIC};
             document.querySelector('#sysaudio').checked = ${E2E_SYSTEM};
+            document.querySelector('#stepmode').checked = ${E2E_STEPS};
             document.querySelector('#btn-start').click();
-            await sleep(3000);
+            await sleep(${E2E_STEPS ? 12000 : 3000});
             const afterStart = document.querySelector('#rec-state').textContent;
             document.querySelector('#btn-shot').click();
             await sleep(1000);
+            const shotMessage = msg();
             document.querySelector('#btn-pause').click();
             await sleep(1000);
             document.querySelector('#btn-pause').click();
@@ -589,31 +709,35 @@ function createWindow() {
               await sleep(500);
               if (/Saved|Save failed/.test(msg())) break;
             }
+            return { afterStart, shotMessage, message: msg(), timer: document.querySelector('#timer').textContent };
+          })()`, true);
+          if (clicker) flow.clicker = await clicker;
+          await mp4Queue; // let the background MP4 conversion finish before checking the library
+          // Open the saved recording from My Recordings and check that the final file plays.
+          Object.assign(flow, await win.webContents.executeJavaScript(`(async () => {
+            const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
             document.querySelector('nav [data-view="library"]').click();
-            await sleep(1000);
+            await sleep(1500);
+            const cards = document.querySelectorAll('#library-list .rec');
             const img = document.querySelector('#library-list .thumb img');
-            const playButton = [...document.querySelectorAll('#library-list .rec button')].find((b) => b.textContent === 'Play');
-            if (!playButton) return { afterStart, message: msg(), libraryCards: document.querySelectorAll('#library-list .rec').length };
-            playButton.click();
+            const open = [...document.querySelectorAll('#library-list .rec button')].find((b) => b.textContent === 'Open');
+            if (!open) return { libraryCards: cards.length, playback: null };
+            open.click();
             await sleep(2000);
-            const video = document.querySelector('#player-video');
+            const video = document.querySelector('#detail-video');
+            await video.play().catch(() => {});
+            await sleep(1500);
             const playback = {
+              file: decodeURIComponent(video.currentSrc.split('/').pop()),
               readyState: video.readyState,
               duration: Math.round(video.duration * 100) / 100,
+              playedTo: Math.round(video.currentTime * 100) / 100,
               width: video.videoWidth,
               height: video.videoHeight,
             };
-            document.querySelector('#player-close').click();
-            return {
-              afterStart,
-              message: msg(),
-              timer: document.querySelector('#timer').textContent,
-              libraryCards: document.querySelectorAll('#library-list .rec').length,
-              thumbLoaded: img ? img.naturalWidth > 0 : false,
-              playback,
-            };
-          })()`, true);
-          await mp4Queue; // let the background MP4 conversion finish before checking the library
+            video.pause();
+            return { libraryCards: cards.length, thumbLoaded: img ? img.naturalWidth > 0 : false, playback };
+          })()`, true));
           const lib = requireLibrary();
           const list = lib.listRecordings();
           const shots = list.length ? lib.listScreenshots(list[0].id) : [];
@@ -623,7 +747,10 @@ function createWindow() {
             sizeBytes: r.sizeBytes, hasThumb: !!r.thumbnailPath && fs.existsSync(r.thumbnailPath),
             screenshots: shots.length,
           }))));
+          if (E2E_STEPS) await e2eGuideAndTrim(lib, list[0]);
         }
+        // Show the window before switching views: a hidden window does not repaint, so captures would be stale.
+        if (!win.isVisible()) showMainWindow();
         const viewArg = process.argv.find((a) => a.startsWith('--view='));
         const tabArg = process.argv.find((a) => a.startsWith('--tab='));
         if (viewArg) {
@@ -642,9 +769,7 @@ function createWindow() {
           await win.webContents.executeJavaScript(`document.querySelector('[data-tab="${tabArg.slice('--tab='.length)}"]').click()`);
           await new Promise((resolve) => setTimeout(resolve, 400));
         }
-        // A hidden window cannot be captured, and the test may end with the app hidden in the side panel.
-        if (!win.isVisible()) showMainWindow();
-        await new Promise((resolve) => setTimeout(resolve, 300));
+        await new Promise((resolve) => setTimeout(resolve, 1000)); // let tab and image transitions finish
         const shot = await win.webContents.capturePage();
         const shotName = viewArg ? `sr-view-${viewArg.slice(7)}${tabArg ? `-${tabArg.slice(6)}` : ''}.png` : 'sr-smoke.png';
         fs.writeFileSync(path.join(os.tmpdir(), shotName), shot.toPNG());
@@ -654,6 +779,74 @@ function createWindow() {
         app.exit(1);
       }
     });
+  }
+}
+
+// ---------- end-to-end checks for Step mode, guide export and trim (test runs only) ----------
+
+async function e2eClickWhenRecording() {
+  for (let i = 0; i < 300 && !recordingActive; i += 1) await new Promise((r) => setTimeout(r, 100));
+  const script = path.join(app.getAppPath(), 'tests', 'e2e-click.ps1');
+  return new Promise((resolve) => {
+    require('child_process').execFile('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', script],
+      { windowsHide: false, timeout: 30000 }, (err, stdout, stderr) => resolve(err ? `failed: ${stderr || err.message}` : stdout.trim()));
+  });
+}
+
+async function e2eGuideAndTrim(lib, recording) {
+  const hash = () => require('crypto').createHash('sha256').update(fs.readFileSync(recording.filePath)).digest('hex');
+  const before = hash();
+  const run = (code) => win.webContents.executeJavaScript(`(async () => { const sleep = (ms) => new Promise((r) => setTimeout(r, ms)); ${code} })()`, true);
+  const capture = async (name) => {
+    await new Promise((r) => setTimeout(r, 900));
+    fs.writeFileSync(path.join(os.tmpdir(), name), (await win.webContents.capturePage()).toPNG());
+  };
+  if (!win.isVisible()) showMainWindow();
+  const guideResult = await run(`
+    document.querySelector('nav [data-view="library"]').click(); await sleep(1500);
+    [...document.querySelectorAll('#library-list .rec button')].find((b) => b.textContent === 'Create guide').click();
+    await sleep(1500);
+    const captions = () => [...document.querySelectorAll('#guide-steps textarea')];
+    const loaded = captions().map((t) => t.value);
+    if (captions().length) {
+      captions()[0].value = 'Click Save report to keep your changes';
+      captions()[0].dispatchEvent(new Event('input'));
+    }
+    const objective = document.querySelector('#guide-objective');
+    objective.value = 'Save a report'; objective.dispatchEvent(new Event('input'));
+    const messages = [];
+    for (const format of ['docx', 'html', 'md']) {
+      document.querySelector('#guide-exports [data-format="' + format + '"]').click();
+      for (let i = 0; i < 40; i++) { await sleep(250); if (!/Exporting|Changes saved/.test(document.querySelector('#guide-msg').textContent)) break; }
+      await sleep(300);
+      messages.push(document.querySelector('#guide-msg').textContent);
+    }
+    return { loaded, messages };
+  `);
+  await capture('sr-guide.png');
+  const saved = lib.listSteps(recording.id);
+  console.log('E2E_GUIDE ' + JSON.stringify({ ...guideResult, saved: saved.map((s) => ({ caption: s.caption, title: s.windowTitle, x: s.x, y: s.y, atMs: s.takenAtMs, file: s.filePath })) }));
+  const trim = await run(`
+    document.querySelector('[data-tab="overview"]').click(); await sleep(800);
+    document.querySelector('#trim-start').value = '0:02.1';
+    document.querySelector('#trim-end').value = '0:06';
+    document.querySelector('#btn-trim').click();
+    for (let i = 0; i < 60; i++) { await sleep(500); if (/Saved|failed/.test(document.querySelector('#trim-msg').textContent)) break; }
+    document.querySelector('#trim-card').scrollIntoView({ block: 'end' });
+    return document.querySelector('#trim-msg').textContent;
+  `);
+  await capture('sr-trim.png');
+  console.log('E2E_TRIM ' + JSON.stringify({
+    message: trim,
+    originalUnchanged: hash() === before,
+    recordings: lib.listRecordings().map((r) => ({ title: r.title, durationMs: r.durationMs, exists: r.exists })),
+  }));
+  await run("document.querySelector('nav [data-view=\"record\"]').click(); document.querySelector('#stepmode').scrollIntoView({ block: 'center' });");
+  await capture('sr-record.png');
+  if (controlWin && !controlWin.isDestroyed()) {
+    controlWin.showInactive();
+    await new Promise((r) => setTimeout(r, 900));
+    fs.writeFileSync(path.join(os.tmpdir(), 'sr-panel.png'), (await controlWin.webContents.capturePage()).toPNG());
   }
 }
 
@@ -705,5 +898,8 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.on('window-all-closed', () => app.quit());
-  app.on('will-quit', () => globalShortcut.unregisterAll());
+  app.on('will-quit', () => {
+    globalShortcut.unregisterAll();
+    stepSession?.kill();
+  });
 }

@@ -14,7 +14,7 @@
       <svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="12" r="4.5" fill="#e5484d"/></svg>
       <div>
         <h1>Stepcast</h1>
-        <p class="brand-sub">Local recording &amp; documentation</p>
+        <p class="brand-sub">Local recording and guides</p>
       </div>
     </div>
 
@@ -119,6 +119,11 @@
               <span class="field-label" id="rec-cam-label">Webcam bubble</span>
               <input type="checkbox" role="switch" class="switch" id="webcam" aria-labelledby="rec-cam-label">
             </div>
+            <div class="quick-cell toggle-cell">
+              <span class="field-label" id="rec-steps-label">Step mode</span>
+              <input type="checkbox" role="switch" class="switch" id="stepmode" aria-labelledby="rec-steps-label" aria-describedby="steps-note">
+            </div>
+            <p class="caption steps-note" id="steps-note">Step mode saves a picture of each window you click while recording, even outside the selected area. Pictures stay on this computer.</p>
           </div>
           <div id="mic-meter-row" class="meter-row hidden">
             <span class="caption">Mic level</span>
@@ -196,8 +201,8 @@
 
       <ol class="flow-row" aria-label="Workflow">
         <li class="flow-step done"><span class="flow-num">1</span><span><strong>Record</strong><small>Capture the screen</small></span></li>
-        <li class="flow-step"><span class="flow-num">2</span><span><strong>Analyse</strong><small>Find steps and errors</small></span></li>
-        <li class="flow-step"><span class="flow-num">3</span><span><strong>Document</strong><small>Write the guide</small></span></li>
+        <li class="flow-step soon"><span class="flow-num">2</span><span><strong>Analyse</strong><span class="badge">Coming soon</span></span></li>
+        <li class="flow-step"><span class="flow-num">3</span><span><strong>Document</strong><small>Make a step-by-step guide</small></span></li>
       </ol>
 
       <div id="library-list" class="library"></div>
@@ -250,51 +255,54 @@
         <div class="chips" id="detail-meta"></div>
         <div class="actions detail-actions" id="detail-actions"></div>
         <p id="detail-msg" class="msg" role="status"></p>
+        <div class="card trim-card" id="trim-card">
+          <div class="card-head"><h3>Trim</h3><span class="caption">Saves a new video. The original is never changed.</span></div>
+          <div class="trim-row">
+            <label>Start <input id="trim-start" type="text" inputmode="decimal" size="8"></label>
+            <button type="button" id="trim-set-start" class="ghost small-btn">Use current time</button>
+            <label>End <input id="trim-end" type="text" inputmode="decimal" size="8"></label>
+            <button type="button" id="trim-set-end" class="ghost small-btn">Use current time</button>
+            <button type="button" id="btn-trim" class="primary">Save trimmed copy</button>
+          </div>
+          <p id="trim-msg" class="msg" role="status"></p>
+        </div>
       </div>
 
       <div id="tab-analysis" class="tab-panel hidden" role="tabpanel" aria-labelledby="tab-btn-analysis">
         <div class="card soon-card">
           <div class="soon-head">
             <div>
-              <span class="badge">Coming next</span>
+              <span class="badge">Coming soon</span>
               <h3>Analyse this recording</h3>
-              <p class="caption">Finds the apps used, screen changes, on-screen text and errors. Runs on this computer.</p>
+              <p class="caption">Analysis is not available yet.</p>
             </div>
             <button type="button" class="notify-btn" data-notify="analysis">Notify me</button>
           </div>
           <img class="illus illus-preview" src="assets/illus-analysis-preview.png" width="260" alt="A magnifying glass over a laptop screen, examining the content" loading="lazy">
-
-          <div class="mock timeline-mock" aria-label="Preview: timeline with numbered steps">
-            <div class="tl-track"></div>
-            <div class="tl-step"><span class="tl-dot">1</span><strong>Open app</strong><small>0:00</small></div>
-            <div class="tl-step"><span class="tl-dot">2</span><strong>Edit text</strong><small>0:12</small></div>
-            <div class="tl-step err"><span class="tl-dot">3</span><strong>Error shown</strong><small>0:31</small></div>
-            <div class="tl-step"><span class="tl-dot">4</span><strong>Save file</strong><small>0:48</small></div>
-          </div>
         </div>
       </div>
 
       <div id="tab-docs" class="tab-panel hidden" role="tabpanel" aria-labelledby="tab-btn-docs">
-        <div class="card soon-card">
-          <div class="soon-head">
-            <div>
-              <span class="badge">Coming next</span>
-              <h3>Write a step-by-step guide</h3>
-              <p class="caption">Turns the recording into numbered steps with screenshots. Saved to your Documentation folder.</p>
+        <div id="guide-empty" class="card guide-empty hidden">
+          <h3>No steps for this recording</h3>
+          <p class="caption">Turn on Step mode before you record, and each click becomes a step with a picture.</p>
+          <button type="button" id="guide-from-shots" class="primary hidden">Create guide from screenshots</button>
+        </div>
+        <div id="guide-editor" class="guide-editor hidden">
+          <div class="card guide-head">
+            <label class="field"><span class="field-label">Guide title</span><input id="guide-title" type="text" maxlength="200"></label>
+            <label class="field"><span class="field-label">Objective</span><textarea id="guide-objective" rows="2" maxlength="5000" placeholder="What the reader will be able to do"></textarea></label>
+            <label class="field"><span class="field-label">Prerequisites</span><textarea id="guide-prereq" rows="2" maxlength="5000" placeholder="One per line, such as the accounts or apps needed"></textarea></label>
+            <p class="caption">Check each picture before you share a guide: it can show private information.</p>
+            <div class="guide-exports" id="guide-exports">
+              <button type="button" class="primary" data-format="docx">Export Word (.docx)</button>
+              <button type="button" data-format="html">Export HTML</button>
+              <button type="button" data-format="md">Export Markdown</button>
             </div>
-            <button type="button" class="notify-btn" data-notify="docs">Notify me</button>
+            <p id="guide-msg" class="msg guide-msg" role="status"></p>
+            <button type="button" id="guide-reveal" class="ghost small-btn hidden">Show in folder</button>
           </div>
-          <img class="illus illus-preview" src="assets/illus-documentation-preview.png" width="260" alt="A printed step-by-step guide on a desk beside a keyboard" loading="lazy">
-
-          <div class="mock doc-mock" aria-label="Preview: step-by-step document">
-            <p class="doc-title">SOP: Export a monthly report</p>
-            <p class="doc-obj"><strong>Objective:</strong> Save the report as PDF.</p>
-            <ol class="doc-steps">
-              <li><span class="doc-shot"></span><span><strong>Open the report</strong><small>Click Reports in the left menu.</small></span></li>
-              <li><span class="doc-shot"></span><span><strong>Choose PDF</strong><small>Select Export, then PDF.</small></span></li>
-              <li><span class="doc-shot"></span><span><strong>Save the file</strong><small>Pick a folder and click Save.</small></span></li>
-            </ol>
-          </div>
+          <ol id="guide-steps" class="guide-steps"></ol>
         </div>
       </div>
     </section>
@@ -413,6 +421,7 @@
           </div>
           <img class="illus illus-privacy" src="assets/illus-privacy.png" width="140" alt="A desktop monitor showing a padlock" loading="lazy">
         </div>
+        <p class="caption">Built with Claude and OpenBot.</p>
       </div>
     </section>
   </main>
@@ -439,5 +448,6 @@
 </dialog>
 
 <script src="app.js"></script>
+<script src="features.js"></script>
 </body>
 </html>

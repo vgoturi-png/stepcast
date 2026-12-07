@@ -82,6 +82,7 @@ function convertToMp4(ffmpegPath, input, output, crop = null, timeoutMs = DEFAUL
       // MediaRecorder WebM reports an odd 1000 fps timebase; a fixed 30 fps keeps the encode fast.
       '-r', '30',
       '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '23', '-pix_fmt', 'yuv420p',
+      '-g', '60', // a keyframe every 2 s, so trimming can usually copy without re-encoding
       '-movflags', '+faststart',
       '-c:a', 'aac', '-b:a', '160k',
       output,
@@ -116,4 +117,57 @@ function convertToGif(ffmpegPath, input, output) {
   );
 }
 
-module.exports = { runFfmpeg, convertToMp4, makeThumbnail, cropFilter, convertToGif };
+// Times (seconds) of the keyframes. A stream copy can only start on one of these.
+function keyframeTimes(ffmpegPath, input, timeoutMs = DEFAULT_TIMEOUT_MS) {
+  return new Promise((resolve, reject) => {
+    const proc = spawn(ffmpegPath, ['-hide_banner', '-nostdin', '-skip_frame', 'nokey', '-i', input,
+      '-an', '-vf', 'showinfo', '-f', 'null', '-'], { windowsHide: true });
+    const times = [];
+    let rest = '';
+    const timer = setTimeout(() => proc.kill(), timeoutMs);
+    proc.stderr.on('data', (chunk) => {
+      const text = rest + chunk;
+      const end = text.lastIndexOf('\n') + 1;
+      rest = text.slice(end);
+      for (const match of text.slice(0, end).matchAll(/pts_time:\s*([\d.]+)/g)) times.push(Number(match[1]));
+    });
+    proc.on('error', (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+    proc.on('close', (code) => {
+      clearTimeout(timer);
+      if (code === 0) resolve(times);
+      else reject(new Error('Could not read the video.'));
+    });
+  });
+}
+
+// Copy (fast, lossless) when a keyframe sits at or just before the wanted start; otherwise re-encode.
+const COPY_TOLERANCE_S = 0.5;
+
+function planTrim(keyframes, start) {
+  const before = keyframes.filter((t) => t <= start + 0.05);
+  const key = before.length ? Math.max(...before) : null;
+  if (key !== null && start - key <= COPY_TOLERANCE_S) return { copy: true, start: key };
+  return { copy: false, start };
+}
+
+// Saves start..end (seconds) of input as a new MP4. Never overwrites.
+async function trimVideo(ffmpegPath, input, output, start, end) {
+  if (!(start >= 0) || !(end > start)) throw new Error('The end time must be after the start time.');
+  const isMp4 = /\.mp4$/i.test(input);
+  const plan = isMp4 ? planTrim(await keyframeTimes(ffmpegPath, input), start) : { copy: false, start };
+  const codec = plan.copy
+    ? ['-c', 'copy', '-avoid_negative_ts', 'make_zero']
+    : ['-r', '30', '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '23', '-pix_fmt', 'yuv420p', '-g', '60', '-c:a', 'aac', '-b:a', '160k'];
+  await encodeWithRollback(
+    ffmpegPath,
+    ['-n', '-ss', plan.start.toFixed(3), '-i', input, '-t', (end - plan.start).toFixed(3), ...codec, '-movflags', '+faststart', output],
+    output,
+    DEFAULT_TIMEOUT_MS,
+  );
+  return { mode: plan.copy ? 'copy' : 'reencode', start: plan.start, end };
+}
+
+module.exports = { runFfmpeg, convertToMp4, makeThumbnail, cropFilter, convertToGif, keyframeTimes, planTrim, trimVideo };

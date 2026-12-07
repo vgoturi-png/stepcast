@@ -27,6 +27,7 @@
     $('t-mic').setAttribute('aria-pressed', String(Boolean(settings.mic)));
     $('t-sys').setAttribute('aria-pressed', String(Boolean(settings.sysaudio)));
     $('t-cam').setAttribute('aria-pressed', String(Boolean(settings.webcam)));
+    $('t-steps').setAttribute('aria-pressed', String(Boolean(settings.stepmode)));
     const idle = settings.idle !== false;
     document.querySelectorAll('.seg-btn, .toggle').forEach((control) => {
       control.disabled = !idle;
@@ -56,6 +57,8 @@
   $('t-mic').addEventListener('click', () => api.setting('mic', $('t-mic').getAttribute('aria-pressed') !== 'true'));
   $('t-sys').addEventListener('click', () => api.setting('sysaudio', $('t-sys').getAttribute('aria-pressed') !== 'true'));
   $('t-cam').addEventListener('click', () => api.setting('webcam', $('t-cam').getAttribute('aria-pressed') !== 'true'));
+
+  $('t-steps').addEventListener('click', () => api.setting('stepmode', $('t-steps').getAttribute('aria-pressed') !== 'true'));
 
   $('c-start').addEventListener('click', () => api.action('start'));
   $('c-pause').addEventListener('click', () => api.action('pause'));

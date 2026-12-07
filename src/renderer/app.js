@@ -30,6 +30,7 @@ const rec = {
   tick: null,
   crop: null,        // { x, y, w, h } as fractions of the screen, or null for the whole screen
   compositor: null,  // webcam bubble compositor while a recording uses one
+  steps: false,      // true while Step mode is capturing clicks for this recording
 };
 let pendingSave = null;   // payload kept when saving fails, so the user can retry
 
@@ -135,6 +136,7 @@ function openDetail(r) {
     makeActionButton('Delete', () => deleteRecording(r), { danger: true }),
   );
 
+  setupTrim(r);
   selectTab('overview');
   showView('detail');
 }
@@ -149,6 +151,7 @@ function selectTab(name) {
   $('#tab-analysis').classList.toggle('hidden', name !== 'analysis');
   $('#tab-docs').classList.toggle('hidden', name !== 'docs');
   paintDetailHero(name);
+  if (name === 'docs') loadGuide(currentDetail);
 }
 
 // The detail hero follows the open tab: recording on Overview, the feature on Analysis and Documentation.
@@ -157,20 +160,20 @@ const DETAIL_HERO = {
   analysis: {
     eyebrow: 'Analysis',
     title: 'Analyse this recording',
-    text: 'Finds the apps used, screen changes, on-screen text and errors. Runs on this computer.',
+    text: 'Analysis is not available yet.',
     img: 'assets/heroes/analysis.webp',
     alt: 'A presenter holding a magnifying glass',
     statLabel: 'Status',
-    stat: 'Coming next',
+    stat: 'Coming soon',
   },
   docs: {
     eyebrow: 'Documentation',
-    title: 'Write a step-by-step guide',
-    text: 'Turns the recording into numbered steps with screenshots. Saved to your Documentation folder.',
+    title: 'Create a guide',
+    text: 'Edit each step, then export. Everything stays on this computer.',
     img: 'assets/heroes/documentation.webp',
     alt: 'A presenter holding a clipboard and pen',
-    statLabel: 'Status',
-    stat: 'Coming next',
+    statLabel: 'Steps',
+    stat: '…',
   },
 };
 
@@ -480,6 +483,7 @@ function reportControl() {
       mic: $('#mic').checked,
       sysaudio: $('#sysaudio').checked,
       webcam: $('#webcam').checked,
+      stepmode: $('#stepmode').checked,
     },
   });
 }
@@ -512,6 +516,7 @@ function updateControls() {
   $('#quality').disabled = rec.state !== 'idle';
   $('#mic').disabled = rec.state !== 'idle';
   $('#sysaudio').disabled = rec.state !== 'idle';
+  $('#stepmode').disabled = rec.state !== 'idle';
   $('#storage-change').disabled = rec.state !== 'idle';
   $('#storage-reset').disabled = rec.state !== 'idle';
 }
@@ -651,6 +656,17 @@ async function startRecording() {
       }
     }
     const output = new MediaStream([outputVideo]);
+    const session = crypto.randomUUID();
+    rec.steps = false;
+    if ($('#stepmode').checked) {
+      try {
+        await api.steps.start(session);
+        rec.steps = true;
+      } catch (err) {
+        say(msg, `Step mode could not start, so no steps will be saved: ${err.message}`, 'warn');
+        controlMessage = 'Step mode unavailable';
+      }
+    }
     if (audioTracks.length === 1) {
       output.addTrack(audioTracks[0]);
     } else if (audioTracks.length > 1) {
@@ -676,7 +692,7 @@ async function startRecording() {
     rec.streams = streams;
     rec.recorder = recorder;
     rec.resolution = quality;
-    rec.session = crypto.randomUUID();
+    rec.session = session;
     rec.sourceName = $('#source option:checked')?.textContent || '';
     rec.durationMs = 0;
 
@@ -690,6 +706,7 @@ async function startRecording() {
     $('#preview').play().catch(() => {});
 
     recorder.start(1000);
+    if (rec.steps) api.steps.begin();
     rec.startedAt = performance.now();
     rec.pausedMs = 0;
     rec.state = 'recording';
@@ -712,6 +729,7 @@ async function startRecording() {
     rec.audioCtx = null;
     releaseCapture();
     say(msg, `Could not start recording: ${err.message}`, 'error');
+    api.steps.stop();
     api.setMainVisible(true); // show the app again so the error can be seen
   }
 }
@@ -719,11 +737,13 @@ async function startRecording() {
 function togglePause() {
   if (rec.state === 'recording') {
     rec.recorder.pause();
+    if (rec.steps) api.steps.pause();
     rec.pausedAt = performance.now();
     rec.state = 'paused';
     say($('#record-msg'), 'Paused.', 'warn');
   } else if (rec.state === 'paused') {
     rec.recorder.resume();
+    if (rec.steps) api.steps.resume();
     rec.pausedMs += performance.now() - rec.pausedAt;
     rec.state = 'recording';
     say($('#record-msg'), 'Recording.', 'ok');
@@ -755,6 +775,8 @@ async function finalizeRecording() {
   rec.chunks = [];
   releaseCapture();
   $('#timer').textContent = formatDuration(payload.durationMs);
+  // Wait for the last step picture, so every step is linked to this recording.
+  await api.steps.stop().catch(() => {});
 
   try {
     payload.data = await blob.arrayBuffer();
@@ -776,7 +798,7 @@ async function trySave(payload) {
       ? `Saved "${r.title}" in My Recordings. Converting to MP4 in the background.`
       : `Saved "${r.title}" as ${r.format.toUpperCase()} in My Recordings.`;
     say(msg, result.warning ? `${text} ${result.warning}` : text, result.warning ? 'warn' : 'ok');
-    controlMessage = 'Saved to My Recordings';
+    controlMessage = r.stepCount ? `Saved with ${r.stepCount} step${r.stepCount === 1 ? '' : 's'}` : 'Saved to My Recordings';
     reportControl();
     api.notifyRecordingSaved();
   } catch (err) {
@@ -792,14 +814,17 @@ async function takeScreenshot() {
     say($('#record-msg'), 'Screenshots need an active recording.', 'error');
     return;
   }
+  // Note the moment and session before encoding, so a stop pressed right afterwards cannot detach the shot.
+  const session = rec.session;
+  const takenAtMs = Math.round(elapsedMs());
   const canvas = document.createElement('canvas');
   canvas.width = video.videoWidth;
   canvas.height = video.videoHeight;
   canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
-  const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
-  const takenAtMs = Math.round(elapsedMs());
+  // toDataURL, not toBlob: toBlob is delayed by seconds while the app window is hidden.
+  const data = Uint8Array.from(atob(canvas.toDataURL('image/png').split(',')[1]), (c) => c.charCodeAt(0)).buffer;
   try {
-    await api.saveScreenshot({ data: await blob.arrayBuffer(), session: rec.session, takenAtMs });
+    await api.saveScreenshot({ data, session, takenAtMs });
     say($('#record-msg'), `Screenshot saved at ${formatDuration(takenAtMs)}.`, 'ok');
   } catch (err) {
     say($('#record-msg'), `Screenshot failed: ${err.message}`, 'error');
@@ -836,13 +861,13 @@ api.onControlSet(({ key, value }) => {
   if (key === 'quality') {
     document.querySelector(`#rec-quality button[data-value="${value}"]`)?.click();
   } else {
-    const box = $(key === 'mic' ? '#mic' : key === 'sysaudio' ? '#sysaudio' : '#webcam');
+    const box = $({ mic: '#mic', sysaudio: '#sysaudio', webcam: '#webcam', stepmode: '#stepmode' }[key]);
     if (box.checked !== Boolean(value)) box.click();
   }
   reportControl();
 });
 // Keep the panel in step when the form changes.
-['#mic', '#sysaudio', '#webcam'].forEach((id) => $(id).addEventListener('change', reportControl));
+['#mic', '#sysaudio', '#webcam', '#stepmode'].forEach((id) => $(id).addEventListener('change', reportControl));
 $('#rec-quality').addEventListener('click', () => setTimeout(reportControl, 0));
 api.onStopRequest(() => {
   // Main asked us to save before quitting. If nothing is running, report success right away.
@@ -900,6 +925,7 @@ function renderRecording(r) {
     el('span', 'chip', r.format.toUpperCase()),
   );
   if (r.resolution) chips.append(el('span', 'chip', r.resolution));
+  if (r.stepCount) chips.append(el('span', 'chip', `${r.stepCount} step${r.stepCount === 1 ? '' : 's'}`));
   if (r.screenshotCount) chips.append(el('span', 'chip', `${r.screenshotCount} screenshot${r.screenshotCount === 1 ? '' : 's'}`));
   body.append(chips);
   if (!r.exists) body.append(el('p', 'warn', 'Video file missing. Not counted in totals. Remove it from the library to clear it.'));
@@ -907,6 +933,8 @@ function renderRecording(r) {
   const actions = el('div', 'actions');
   actions.append(
     makeActionButton('Open', () => openDetail(r), { disabled: !r.exists, primary: true }),
+    makeActionButton('Create guide', () => { openDetail(r); selectTab('docs'); }, { disabled: !r.exists }),
+    makeActionButton('Trim', () => { openDetail(r); $('#trim-card').scrollIntoView({ block: 'end' }); }, { disabled: !r.exists }),
     makeActionButton('Rename', () => renameRecording(r), { disabled: !r.exists }),
     makeActionButton('Download copy', () => exportRecording(r), { disabled: !r.exists }),
     makeActionButton('GIF', () => makeGif(r), { disabled: !r.exists }),

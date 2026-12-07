@@ -40,6 +40,30 @@ CREATE TABLE IF NOT EXISTS screenshots (
 );
 CREATE INDEX IF NOT EXISTS idx_shots_recording ON screenshots(recording_id);
 CREATE INDEX IF NOT EXISTS idx_shots_session ON screenshots(session);
+CREATE TABLE IF NOT EXISTS steps (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  recording_id INTEGER,
+  session TEXT,
+  file_path TEXT NOT NULL UNIQUE,
+  click_x INTEGER,
+  click_y INTEGER,
+  screen_x INTEGER,
+  screen_y INTEGER,
+  window_title TEXT,
+  button TEXT,
+  taken_at_ms INTEGER NOT NULL DEFAULT 0,
+  caption TEXT NOT NULL DEFAULT '',
+  included INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_steps_recording ON steps(recording_id);
+CREATE TABLE IF NOT EXISTS guides (
+  recording_id INTEGER PRIMARY KEY,
+  title TEXT NOT NULL,
+  objective TEXT NOT NULL DEFAULT '',
+  prerequisites TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL
+);
 `;
 
 let sqlModulePromise = null;
@@ -223,6 +247,7 @@ class Library {
       durationMs: row.duration_ms,
       sizeBytes: exists ? fs.statSync(filePath).size : row.size_bytes,
       screenshotCount: row.screenshot_count || 0,
+      stepCount: row.step_count || 0,
       filePath,
       exists,
       thumbnailPath: row.thumbnail_path ? this.abs(row.thumbnail_path) : null,
@@ -236,7 +261,8 @@ class Library {
 
   withCounts(row) {
     const count = this.all('SELECT COUNT(*) AS n FROM screenshots WHERE recording_id = ?', [row.id])[0].n;
-    return { ...row, screenshot_count: count };
+    const steps = this.all('SELECT COUNT(*) AS n FROM steps WHERE recording_id = ?', [row.id])[0].n;
+    return { ...row, screenshot_count: count, step_count: steps };
   }
 
   addRecording({ title, filePath, format, resolution, sourceName, durationMs, thumbnailPath }) {
@@ -265,7 +291,8 @@ class Library {
   listRecordings({ query = '' } = {}) {
     const pattern = `%${String(query).trim().replace(/[\\%_]/g, '\\$&')}%`;
     const rows = this.all(
-      `SELECT r.*, (SELECT COUNT(*) FROM screenshots s WHERE s.recording_id = r.id) AS screenshot_count
+      `SELECT r.*, (SELECT COUNT(*) FROM screenshots s WHERE s.recording_id = r.id) AS screenshot_count,
+              (SELECT COUNT(*) FROM steps t WHERE t.recording_id = r.id) AS step_count
          FROM recordings r
         WHERE r.title LIKE ? ESCAPE '\\'
         ORDER BY r.created_at DESC, r.id DESC`,
@@ -323,7 +350,7 @@ class Library {
       movedTo.push(dest);
     }
     this.run('DELETE FROM recordings WHERE id = ?', [id]);
-    this.run('UPDATE screenshots SET recording_id = NULL WHERE recording_id = ?', [id]);
+    this.unlinkExtras(id);
     this.save();
     return { movedTo };
   }
@@ -346,10 +373,9 @@ class Library {
   // Attaches screenshots taken during a session to the recording saved from it.
   linkSession(session, recordingId) {
     if (!session) return;
-    this.run(
-      'UPDATE screenshots SET recording_id = ? WHERE session = ? AND recording_id IS NULL',
-      [recordingId, session],
-    );
+    for (const table of ['screenshots', 'steps']) {
+      this.run(`UPDATE ${table} SET recording_id = ? WHERE session = ? AND recording_id IS NULL`, [recordingId, session]);
+    }
     this.save();
   }
 
@@ -358,6 +384,75 @@ class Library {
       'SELECT id, file_path, taken_at_ms FROM screenshots WHERE recording_id = ? ORDER BY taken_at_ms',
       [recordingId],
     ).map((row) => ({ id: row.id, filePath: this.abs(row.file_path), takenAtMs: row.taken_at_ms }));
+  }
+
+  // When a recording leaves the library, its pictures stay on disk and are only unlinked.
+  unlinkExtras(recordingId) {
+    this.run('UPDATE screenshots SET recording_id = NULL WHERE recording_id = ?', [recordingId]);
+    this.run('UPDATE steps SET recording_id = NULL WHERE recording_id = ?', [recordingId]);
+    this.run('DELETE FROM guides WHERE recording_id = ?', [recordingId]);
+  }
+
+  // ---------- steps and guides ----------
+
+  addStep({ session, recordingId = null, filePath, x = null, y = null, screenX = null, screenY = null, title = '', button = null, takenAtMs = 0, caption = '' }) {
+    this.run(
+      `INSERT INTO steps (recording_id, session, file_path, click_x, click_y, screen_x, screen_y,
+                          window_title, button, taken_at_ms, caption, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [recordingId, session || null, this.rel(filePath), x, y, screenX, screenY, title, button,
+        Math.round(takenAtMs), caption, new Date().toISOString()],
+    );
+    const id = this.lastId();
+    this.save();
+    return id;
+  }
+
+  listSteps(recordingId) {
+    return this.all('SELECT * FROM steps WHERE recording_id = ? ORDER BY taken_at_ms, id', [recordingId]).map((row) => ({
+      id: row.id,
+      filePath: this.abs(row.file_path),
+      x: row.click_x,
+      y: row.click_y,
+      windowTitle: row.window_title || '',
+      takenAtMs: row.taken_at_ms,
+      caption: row.caption,
+      included: Boolean(row.included),
+    }));
+  }
+
+  updateStep(id, { caption, included }) {
+    if (typeof caption === 'string') this.run('UPDATE steps SET caption = ? WHERE id = ?', [caption.slice(0, 2000), id]);
+    if (typeof included === 'boolean') this.run('UPDATE steps SET included = ? WHERE id = ?', [included ? 1 : 0, id]);
+    this.save();
+  }
+
+  // A recording made without Step mode can still get a guide from its manual screenshots.
+  stepsFromScreenshots(recordingId) {
+    if (this.listSteps(recordingId).length) return 0;
+    const shots = this.listScreenshots(recordingId).filter((s) => fs.existsSync(s.filePath));
+    shots.forEach((shot, i) => {
+      this.addStep({ recordingId, filePath: shot.filePath, takenAtMs: shot.takenAtMs, caption: `Step ${i + 1}` });
+    });
+    return shots.length;
+  }
+
+  getGuide(recordingId) {
+    const row = this.all('SELECT * FROM guides WHERE recording_id = ?', [recordingId])[0];
+    if (row) return { title: row.title, objective: row.objective, prerequisites: row.prerequisites };
+    const recording = this.getRow(recordingId);
+    return { title: recording ? recording.title : 'Guide', objective: '', prerequisites: '' };
+  }
+
+  saveGuide(recordingId, { title, objective = '', prerequisites = '' }) {
+    if (!this.getRow(recordingId)) throw new Error('Recording not found.');
+    const clean = String(title ?? '').trim().slice(0, 200) || this.getRow(recordingId).title;
+    this.run(
+      `INSERT OR REPLACE INTO guides (recording_id, title, objective, prerequisites, updated_at) VALUES (?, ?, ?, ?, ?)`,
+      [recordingId, clean, String(objective).slice(0, 5000), String(prerequisites).slice(0, 5000), new Date().toISOString()],
+    );
+    this.save();
+    return this.getGuide(recordingId);
   }
 
   // Shared counts and sizes (missing files excluded).
@@ -379,7 +474,7 @@ class Library {
       throw new Error('The video file still exists, so it was not removed. Use Delete to move it to Trash.');
     }
     this.run('DELETE FROM recordings WHERE id = ?', [id]);
-    this.run('UPDATE screenshots SET recording_id = NULL WHERE recording_id = ?', [id]);
+    this.unlinkExtras(id);
     this.save();
     return { removed: true };
   }
