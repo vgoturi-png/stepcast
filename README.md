@@ -6,6 +6,28 @@ Local-first desktop screen recorder (Electron + FFmpeg + SQLite). Recordings sta
 
 Built with Claude and OpenBot.
 
+**[Download for Windows](https://github.com/vgoturi-png/stepcast/releases/latest)** (installer or portable exe, not code-signed)
+
+## Screenshots
+
+The Stepcast interface, shown with example data.
+
+**Recording options** (720p, 1080p or 4K)
+
+![Recording options: capture source, quality, microphone, system audio, webcam bubble and Step mode](docs/screenshots/recording-options.png)
+
+**Step mode:** each click becomes an editable step
+
+![A guide step with editable text and a screenshot that has the clicked button circled in red](docs/screenshots/guide-step.png)
+
+**Guide export** to Word, HTML or Markdown
+
+![Guide title, objective, prerequisites and export buttons](docs/screenshots/guide-export.png)
+
+**Trim** to a new file
+
+![Trim controls with start and end times](docs/screenshots/trim.png)
+
 ## Run
 
 ```
@@ -38,6 +60,6 @@ Change the folder under **Storage Management**. The app saves a small `config.js
 
 ## Status
 
-Built: recording controls (source, 720p/1080p, mic, system audio, Start/Pause/Resume/Stop, Screenshot, timer), automatic save to MP4, library (search, play, rename, download copy, show in folder, delete to Trash), storage folder management, settings, restart-safe SQLite catalog, Step mode (a screenshot per click), editable guides exported to Word, HTML or Markdown, and trimming to a new file.
+Built: recording controls (source or selected area, 720p/1080p/4K, mic, system audio, webcam bubble, Start/Pause/Resume/Stop, Screenshot, timer), side control panel, automatic save to MP4, GIF export, library (search, play, rename, download copy, show in folder, delete to Trash), storage folder management, settings, restart-safe SQLite catalog, Step mode (a screenshot per click), editable guides exported to Word, HTML or Markdown, and trimming to a new file.
 
 Not built yet: AI analysis (OCR, screen-change detection, key frames), AI-written guide text, AI assistant, single browser-tab capture.
