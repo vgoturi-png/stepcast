@@ -115,8 +115,6 @@ let currentDetail = null;
 
 function openDetail(r) {
   currentDetail = r;
-  $('#detail-title').textContent = r.title;
-  $('#detail-date').textContent = formatDate(r.createdAt);
   $('#detail-video').src = r.fileUrl;
   $('#detail-msg').textContent = '';
 
@@ -770,6 +768,7 @@ async function finalizeRecording() {
     sourceName: rec.sourceName,
     session: rec.session,
     crop: rec.crop,
+    stepMode: rec.steps,
   };
   const blob = new Blob(rec.chunks, { type: 'video/webm' });
   rec.chunks = [];
@@ -797,8 +796,9 @@ async function trySave(payload) {
     const text = result.converting
       ? `Saved "${r.title}" in My Recordings. Converting to MP4 in the background.`
       : `Saved "${r.title}" as ${r.format.toUpperCase()} in My Recordings.`;
-    say(msg, result.warning ? `${text} ${result.warning}` : text, result.warning ? 'warn' : 'ok');
-    controlMessage = r.stepCount ? `Saved with ${r.stepCount} step${r.stepCount === 1 ? '' : 's'}` : 'Saved to My Recordings';
+    const note = payload.stepMode && !r.stepCount ? ' Step mode captured no clicks (clicks inside Stepcast do not count).' : '';
+    say(msg, `${text}${note}${result.warning ? ` ${result.warning}` : ''}`, result.warning || note ? 'warn' : 'ok');
+    controlMessage = r.stepCount ? `Saved with ${r.stepCount} step${r.stepCount === 1 ? '' : 's'}` : payload.stepMode ? 'Saved. No clicks captured' : 'Saved to My Recordings';
     reportControl();
     api.notifyRecordingSaved();
   } catch (err) {
@@ -897,7 +897,10 @@ function makeActionButton(label, action, { disabled = false, danger = false, pri
   button.addEventListener('click', () => {
     Promise.resolve()
       .then(action)
-      .catch((err) => say($('#library-msg'), err.message || String(err), 'error'));
+      .catch((err) => {
+        say($('#library-msg'), err.message || String(err), 'error');
+        $('#library-msg').scrollIntoView({ block: 'nearest' });
+      });
   });
   return button;
 }

@@ -86,7 +86,21 @@ function renderStep(step) {
   return item;
 }
 
+const NO_STEPS = {
+  off: {
+    title: 'No steps for this recording',
+    text: 'Turn on Step mode before you record, and each click in another app becomes a step with a picture. Clicks inside Stepcast and its side panel do not count.',
+  },
+  on: {
+    title: 'No clicks were captured',
+    text: 'Step mode was on, but it saw no mouse clicks in other apps. Clicks inside Stepcast and its side panel do not count. Clicks sent by automation tools, or in apps run as administrator, may not be seen.',
+  },
+};
+
 function paintGuide(data) {
+  const empty = NO_STEPS[data.stepMode ? 'on' : 'off'];
+  $('#guide-empty-title').textContent = empty.title;
+  $('#guide-empty-text').textContent = empty.text;
   const has = data.steps.length > 0;
   $('#guide-editor').classList.toggle('hidden', !has);
   $('#guide-empty').classList.toggle('hidden', has);

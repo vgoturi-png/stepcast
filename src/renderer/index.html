@@ -123,7 +123,7 @@
               <span class="field-label" id="rec-steps-label">Step mode</span>
               <input type="checkbox" role="switch" class="switch" id="stepmode" aria-labelledby="rec-steps-label" aria-describedby="steps-note">
             </div>
-            <p class="caption steps-note" id="steps-note">Step mode saves a picture of each window you click while recording, even outside the selected area. Pictures stay on this computer.</p>
+            <p class="caption steps-note" id="steps-note">Step mode saves a picture of each window you click while recording, even outside the selected area. Clicks inside Stepcast do not count. Pictures stay on this computer.</p>
           </div>
           <div id="mic-meter-row" class="meter-row hidden">
             <span class="caption">Mic level</span>
@@ -284,8 +284,8 @@
 
       <div id="tab-docs" class="tab-panel hidden" role="tabpanel" aria-labelledby="tab-btn-docs">
         <div id="guide-empty" class="card guide-empty hidden">
-          <h3>No steps for this recording</h3>
-          <p class="caption">Turn on Step mode before you record, and each click becomes a step with a picture.</p>
+          <h3 id="guide-empty-title">No steps for this recording</h3>
+          <p class="caption" id="guide-empty-text"></p>
           <button type="button" id="guide-from-shots" class="primary hidden">Create guide from screenshots</button>
         </div>
         <div id="guide-editor" class="guide-editor hidden">

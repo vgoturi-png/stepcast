@@ -57,6 +57,17 @@ test('deleting a recording keeps the step pictures on disk', async () => {
   assert.ok(files.every((f) => fs.existsSync(f)));
 });
 
+test('Step mode use is remembered even with no clicks, and forgotten with the recording', async () => {
+  const { root, lib, rec } = await libraryWithSteps();
+  assert.equal(lib.usedStepMode(rec.id), false);
+  lib.markStepMode(rec.id);
+  lib.markStepMode(rec.id);
+  const again = await storage.Library.open(root);
+  assert.equal(again.usedStepMode(rec.id), true);
+  again.deleteRecording(rec.id);
+  assert.equal(again.usedStepMode(rec.id), false);
+});
+
 test('manual screenshots can become steps, once', async () => {
   const lib = await storage.Library.open(path.join(tmp(), 'ScreenRecorder'));
   lib.saveScreenshot(PNG, { session: 's2', takenAtMs: 100 });

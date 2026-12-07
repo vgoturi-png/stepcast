@@ -57,6 +57,9 @@ CREATE TABLE IF NOT EXISTS steps (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_steps_recording ON steps(recording_id);
+CREATE TABLE IF NOT EXISTS step_mode (
+  recording_id INTEGER PRIMARY KEY
+);
 CREATE TABLE IF NOT EXISTS guides (
   recording_id INTEGER PRIMARY KEY,
   title TEXT NOT NULL,
@@ -391,9 +394,20 @@ class Library {
     this.run('UPDATE screenshots SET recording_id = NULL WHERE recording_id = ?', [recordingId]);
     this.run('UPDATE steps SET recording_id = NULL WHERE recording_id = ?', [recordingId]);
     this.run('DELETE FROM guides WHERE recording_id = ?', [recordingId]);
+    this.run('DELETE FROM step_mode WHERE recording_id = ?', [recordingId]);
   }
 
   // ---------- steps and guides ----------
+
+  // Remembers that Step mode ran, so "no clicks captured" can be told apart from "Step mode was off".
+  markStepMode(recordingId) {
+    this.run('INSERT OR IGNORE INTO step_mode (recording_id) VALUES (?)', [recordingId]);
+    this.save();
+  }
+
+  usedStepMode(recordingId) {
+    return this.all('SELECT 1 FROM step_mode WHERE recording_id = ?', [recordingId]).length > 0;
+  }
 
   addStep({ session, recordingId = null, filePath, x = null, y = null, screenX = null, screenY = null, title = '', button = null, takenAtMs = 0, caption = '' }) {
     this.run(

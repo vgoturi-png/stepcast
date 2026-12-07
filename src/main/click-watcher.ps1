@@ -40,7 +40,8 @@ public static class ClickWatcher {
     RECT r;
     // The visible frame, without the invisible resize border.
     if (DwmGetWindowAttribute(h, 9, out r, Marshal.SizeOf(typeof(RECT))) != 0) GetWindowRect(h, out r);
-    return Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom);
+    // Leave out the outermost pixel: it is a see-through border that tints through whatever is behind.
+    return Rectangle.FromLTRB(r.Left + 1, r.Top + 1, r.Right - 1, r.Bottom - 1);
   }
 
   static string Json(string s) {

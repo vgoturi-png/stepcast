@@ -279,6 +279,7 @@ function registerIpc() {
       thumbnailPath,
     });
     lib.linkSession(payload.session, rec.id);
+    if (payload.stepMode) lib.markStepMode(rec.id);
     // 5) Convert to MP4 in the background; the recording is already usable as WebM.
     queueMp4Conversion({ lib, recordingId: rec.id, webmPath, base, crop: payload.crop || null, durationMs: payload.durationMs });
     return { recording: toRendererRecording(lib.getRecording(rec.id)), warning, converting: true }; // re-read: now includes linked steps
@@ -320,6 +321,7 @@ function registerIpc() {
     return {
       guide: lib.getGuide(rec.id),
       screenshotCount: rec.screenshotCount,
+      stepMode: lib.usedStepMode(rec.id),
       steps: lib.listSteps(rec.id).map((s) => ({
         id: s.id,
         caption: s.caption,
@@ -821,7 +823,11 @@ async function e2eGuideAndTrim(lib, recording) {
       await sleep(300);
       messages.push(document.querySelector('#guide-msg').textContent);
     }
-    return { loaded, messages };
+    document.querySelector('nav [data-view="library"]').click(); await sleep(1200);
+    [...document.querySelectorAll('#library-list .rec button')].find((b) => b.textContent === 'Create guide').click();
+    await sleep(1200);
+    const reopened = document.querySelector('#view-detail').classList.contains('active') && !document.querySelector('#tab-docs').classList.contains('hidden');
+    return { reopened, libraryError: document.querySelector('#library-msg').textContent, loaded, messages };
   `);
   await capture('sr-guide.png');
   const saved = lib.listSteps(recording.id);
