@@ -74,6 +74,7 @@ function toRendererRecording(rec) {
 
 async function openLibraryAt(root) {
   const lib = await storage.Library.open(root);
+  lib.reconcile(); // flag missing videos in the newly chosen folder too
   library = lib;
   storageWarning = null;
   config.storageRoot = root;
@@ -87,6 +88,7 @@ async function boot() {
   if (E2E_TEST) {
     // Tests use a temp library so they never add recordings to the user's Documents folder.
     library = await storage.Library.open(path.join(os.tmpdir(), 'sr-e2e-library'));
+    library.reconcile(); // startup check: flags recordings whose video files are missing
     return;
   }
   const defaultRoot = storage.defaultRoot(app.getPath('documents'));
@@ -100,6 +102,7 @@ async function boot() {
     console.error(storageWarning);
     library = await storage.Library.open(defaultRoot);
   }
+  library.reconcile(); // startup check: flags recordings whose video files are missing
 }
 
 // ---------- IPC ----------
@@ -287,6 +290,15 @@ function registerIpc() {
 
   ipcMain.handle('library:list', (_e, payload) =>
     requireLibrary().listRecordings({ query: payload?.query || '' }).map(toRendererRecording));
+
+  // Shared counts and sizes: My Recordings and Storage both read these.
+  ipcMain.handle('library:summary', () => requireLibrary().summary());
+
+  // Refresh button: re-check the catalog against the disk.
+  ipcMain.handle('library:refresh', () => requireLibrary().reconcile());
+
+  // Remove from library: catalog entry only, and only for recordings whose video is missing.
+  ipcMain.handle('library:forget', (_e, payload) => requireLibrary().forget(Number(payload.id)));
 
   ipcMain.handle('library:rename', (_e, payload) =>
     toRendererRecording(requireLibrary().renameRecording(Number(payload.id), String(payload.title))));

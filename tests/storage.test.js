@@ -149,3 +149,78 @@ test('config falls back to the default when missing or invalid', () => {
   storage.writeConfig(cfg, { storageRoot: '/custom' });
   assert.deepEqual(storage.readConfig(cfg, '/default'), { storageRoot: '/custom' });
 });
+
+test('missing video files are flagged and left out of the totals', async () => {
+  const root = tmpRoot();
+  const lib = await storage.Library.open(root);
+  const keep = lib.addRecording({
+    title: 'Keep me', filePath: fakeVideo(lib.dirs.recordings, 'keep.webm', 'abcd'),
+    format: 'webm', durationMs: 5000,
+  });
+  const gone = lib.addRecording({
+    title: 'Gone', filePath: fakeVideo(lib.dirs.recordings, 'gone.webm', 'xxxxxxxx'),
+    format: 'webm', durationMs: 9000,
+  });
+  fs.rmSync(gone.filePath); // the video disappears from disk
+
+  const totals = lib.summary();
+  assert.equal(totals.count, 1);
+  assert.equal(totals.missingCount, 1);
+  assert.equal(totals.sizeBytes, 4);
+  assert.equal(totals.longestMs, 5000);
+
+  const flagged = lib.listRecordings().find((r) => r.id === gone.id);
+  assert.equal(flagged.exists, false, 'the missing entry stays listed and flagged');
+  assert.equal(lib.listRecordings().find((r) => r.id === keep.id).exists, true);
+});
+
+test('Storage and My Recordings use the same counts and sizes', async () => {
+  const root = tmpRoot();
+  const lib = await storage.Library.open(root);
+  lib.addRecording({ title: 'One', filePath: fakeVideo(lib.dirs.recordings, 'one.webm', 'aaaa'), format: 'webm', durationMs: 1000 });
+  const two = lib.addRecording({ title: 'Two', filePath: fakeVideo(lib.dirs.recordings, 'two.webm', 'bbbbbb'), format: 'webm', durationMs: 2000 });
+  fs.rmSync(two.filePath);
+
+  const stats = lib.stats();
+  const summary = lib.summary();
+  assert.deepEqual(stats.totals, summary);
+  assert.equal(stats.recordingCount, summary.count);
+  assert.equal(stats.missingCount, summary.missingCount);
+});
+
+test('reconcile reports missing videos without deleting catalog rows', async () => {
+  const root = tmpRoot();
+  const lib = await storage.Library.open(root);
+  const rec = lib.addRecording({ title: 'Lost', filePath: fakeVideo(lib.dirs.recordings, 'lost.webm'), format: 'webm', durationMs: 1 });
+  fs.rmSync(rec.filePath);
+
+  assert.equal(lib.reconcile().missingCount, 1);
+  assert.equal(lib.listRecordings().length, 1, 'the catalog row is kept until the user removes it');
+});
+
+test('missing status survives a restart', async () => {
+  const root = tmpRoot();
+  let lib = await storage.Library.open(root);
+  const rec = lib.addRecording({ title: 'Gone later', filePath: fakeVideo(lib.dirs.recordings, 'later.webm'), format: 'webm', durationMs: 1 });
+  fs.rmSync(rec.filePath);
+
+  lib = await storage.Library.open(root); // simulates an app restart
+  assert.equal(lib.reconcile().missingCount, 1);
+});
+
+test('Remove from library deletes only the catalog entry, and refuses while the video exists', async () => {
+  const root = tmpRoot();
+  const lib = await storage.Library.open(root);
+  const present = lib.addRecording({ title: 'Present', filePath: fakeVideo(lib.dirs.recordings, 'present.webm'), format: 'webm', durationMs: 1 });
+  const missing = lib.addRecording({ title: 'Missing', filePath: fakeVideo(lib.dirs.recordings, 'missing.webm'), format: 'webm', durationMs: 1 });
+  fs.rmSync(missing.filePath);
+
+  assert.throws(() => lib.forget(present.id), /still exists/);
+  assert.equal(lib.listRecordings().length, 2, 'refused removal changes nothing');
+
+  assert.deepEqual(lib.forget(missing.id), { removed: true });
+  const left = lib.listRecordings();
+  assert.equal(left.length, 1);
+  assert.equal(left[0].id, present.id);
+  assert.ok(fs.existsSync(present.filePath), 'the other video file is untouched');
+});

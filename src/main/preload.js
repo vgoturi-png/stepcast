@@ -27,6 +27,9 @@ contextBridge.exposeInMainWorld('recorder', {
     open: (id) => invoke('library:open', { id }),
     reveal: (id) => invoke('library:reveal', { id }),
     gif: (id) => invoke('library:gif', { id }),
+    summary: () => invoke('library:summary'),
+    refresh: () => invoke('library:refresh'),
+    forget: (id) => invoke('library:forget', { id }),
   },
   storage: {
     info: () => invoke('storage:info'),

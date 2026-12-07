@@ -902,7 +902,7 @@ function renderRecording(r) {
   if (r.resolution) chips.append(el('span', 'chip', r.resolution));
   if (r.screenshotCount) chips.append(el('span', 'chip', `${r.screenshotCount} screenshot${r.screenshotCount === 1 ? '' : 's'}`));
   body.append(chips);
-  if (!r.exists) body.append(el('p', 'warn', 'The video file is missing from the storage folder.'));
+  if (!r.exists) body.append(el('p', 'warn', 'Video file missing. Not counted in totals. Remove it from the library to clear it.'));
 
   const actions = el('div', 'actions');
   actions.append(
@@ -911,7 +911,9 @@ function renderRecording(r) {
     makeActionButton('Download copy', () => exportRecording(r), { disabled: !r.exists }),
     makeActionButton('GIF', () => makeGif(r), { disabled: !r.exists }),
     makeActionButton('Show in folder', () => api.library.reveal(r.id), { disabled: !r.exists }),
-    makeActionButton('Delete', () => deleteRecording(r), { danger: true }),
+    r.exists
+      ? makeActionButton('Delete', () => deleteRecording(r), { danger: true })
+      : makeActionButton('Remove from library', () => forgetRecording(r), { danger: true }),
   );
   body.append(actions);
 
@@ -949,11 +951,11 @@ async function loadLibrary() {
   try {
     // Stats cover every recording; the list applies search, date filter and sort.
     const all = await api.library.list('');
-    const longest = all.reduce((max, r) => Math.max(max, r.durationMs || 0), 0);
-    const totalBytes = all.reduce((sum, r) => sum + (r.sizeBytes || 0), 0);
-    $('#lib-total').textContent = String(all.length);
-    $('#lib-size').textContent = formatSize(totalBytes);
-    $('#lib-longest').textContent = formatDuration(longest);
+    // Counts and sizes come from the shared summary (missing files excluded), the same one Storage uses.
+    const totals = await api.library.summary();
+    $('#lib-total').textContent = String(totals.count);
+    $('#lib-size').textContent = formatSize(totals.sizeBytes);
+    $('#lib-longest').textContent = formatDuration(totals.longestMs);
 
     const newestFirst = $('#sort').value !== 'oldest';
     const items = all
@@ -1038,21 +1040,51 @@ async function deleteRecording(r) {
   loadLibrary();
 }
 
+// Catalog only: the entry is removed, and no file is touched (the video is already missing).
+async function forgetRecording(r) {
+  const ok = confirm(`Remove "${r.title}" from the library?\n\nIts video file is already missing, so only the library entry is removed. No files are deleted.`);
+  if (!ok) return;
+  try {
+    await api.library.forget(r.id);
+    await loadLibrary();
+    say($('#library-msg'), `Removed "${r.title}" from the library.`, 'ok');
+  } catch (err) {
+    say($('#library-msg'), `Could not remove: ${err.message}`, 'error');
+  }
+}
+
 $('#search').addEventListener('input', () => {
   clearTimeout(searchTimer);
   searchTimer = setTimeout(loadLibrary, 200);
 });
-$('#reload').addEventListener('click', loadLibrary);
+// Refresh re-checks the catalog against the disk, then reloads the list.
+async function refreshLibrary() {
+  try {
+    const result = await api.library.refresh();
+    await loadLibrary();
+    if (result.missingCount) {
+      say($('#library-msg'), `${result.missingCount} recording${result.missingCount === 1 ? ' has' : 's have'} a missing video file. Use "Remove from library" to clear ${result.missingCount === 1 ? 'it' : 'them'}.`, 'warn');
+    } else {
+      say($('#library-msg'), 'Library checked. All video files are present.', 'ok');
+    }
+  } catch (err) {
+    say($('#library-msg'), `Could not refresh: ${err.message}`, 'error');
+  }
+}
+
+$('#reload').addEventListener('click', refreshLibrary);
 
 // ---------- storage management ----------
 
 async function loadStorage() {
   const info = await api.storage.info();
   $('#storage-root').textContent = info.root;
-  $('#storage-totals').textContent = `${info.recordingCount} recording${info.recordingCount === 1 ? '' : 's'} · ${info.screenshotCount} screenshot${info.screenshotCount === 1 ? '' : 's'}`;
-  $('#stat-recordings').textContent = String(info.recordingCount);
+  const missing = info.missingCount ? ` · ${info.missingCount} missing video file${info.missingCount === 1 ? '' : 's'} not counted` : '';
+  $('#storage-totals').textContent = `${info.recordingCount} recording${info.recordingCount === 1 ? '' : 's'} · ${info.screenshotCount} screenshot${info.screenshotCount === 1 ? '' : 's'}${missing}`;
+  // Same counts and size as My Recordings (shared summary).
+  $('#stat-recordings').textContent = String(info.totals.count);
   $('#stat-screenshots').textContent = String(info.screenshotCount);
-  $('#stat-size').textContent = formatSize(info.folders.reduce((sum, f) => sum + f.bytes, 0));
+  $('#stat-size').textContent = formatSize(info.totals.sizeBytes);
   $('#storage-empty').classList.toggle('hidden', info.recordingCount > 0);
 
   const labels = {

@@ -127,6 +127,25 @@ function dirStats(dir) {
   return { files, bytes };
 }
 
+// The one place that counts recordings and sizes. My Recordings and Storage both use it.
+// Missing files are excluded: they have no video to count.
+function libraryTotals(recordings) {
+  let count = 0;
+  let sizeBytes = 0;
+  let longestMs = 0;
+  let missingCount = 0;
+  for (const r of recordings) {
+    if (!r.exists) {
+      missingCount += 1;
+      continue;
+    }
+    count += 1;
+    sizeBytes += r.sizeBytes || 0;
+    longestMs = Math.max(longestMs, r.durationMs || 0);
+  }
+  return { count, sizeBytes, longestMs, missingCount };
+}
+
 class Library {
   constructor(root, db, dbPath) {
     this.root = root;
@@ -341,16 +360,43 @@ class Library {
     ).map((row) => ({ id: row.id, filePath: this.abs(row.file_path), takenAtMs: row.taken_at_ms }));
   }
 
+  // Shared counts and sizes (missing files excluded).
+  summary() {
+    return libraryTotals(this.listRecordings({}));
+  }
+
+  // Compares every catalog entry with the disk. Missing videos stay listed and flagged,
+  // so the user can remove them from the library. Nothing is deleted here.
+  reconcile() {
+    return { missingCount: this.summary().missingCount };
+  }
+
+  // Removes a missing recording from the catalog only. Refuses if the video file still exists.
+  forget(id) {
+    const row = this.getRow(id);
+    if (!row) throw new Error('Recording not found.');
+    if (fs.existsSync(this.abs(row.file_path))) {
+      throw new Error('The video file still exists, so it was not removed. Use Delete to move it to Trash.');
+    }
+    this.run('DELETE FROM recordings WHERE id = ?', [id]);
+    this.run('UPDATE screenshots SET recording_id = NULL WHERE recording_id = ?', [id]);
+    this.save();
+    return { removed: true };
+  }
+
   stats() {
     const folders = Object.entries(this.dirs).map(([key, dir]) => {
       const { files, bytes } = dirStats(dir);
       return { key, path: dir, files, bytes };
     });
+    const totals = this.summary();
     const count = (table) => this.all(`SELECT COUNT(*) AS n FROM ${table}`)[0].n;
     return {
       root: this.root,
       folders,
-      recordingCount: count('recordings'),
+      recordingCount: totals.count,
+      missingCount: totals.missingCount,
+      totals,
       screenshotCount: count('screenshots'),
     };
   }
@@ -358,6 +404,7 @@ class Library {
 
 module.exports = {
   Library,
+  libraryTotals,
   FOLDERS,
   defaultRoot,
   ensureLayout,
