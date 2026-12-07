@@ -862,12 +862,8 @@ if (!app.requestSingleInstanceLock()) {
   // Two instances would write the same catalog file.
   app.quit();
 } else {
-  app.on('second-instance', () => {
-    if (win) {
-      if (win.isMinimized()) win.restore();
-      win.focus();
-    }
-  });
+  // Opening Stepcast again while it runs must always show it: the window may be hidden and the side panel closed.
+  app.on('second-instance', () => showMainWindow());
 
   app.whenReady().then(async () => {
     // Only the app's own page loads here. Allow microphone/camera ('media') and the

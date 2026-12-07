@@ -1,6 +1,6 @@
 {
   "name": "screen-recorder-agent",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Local-first screen recorder with a recording library and SQLite catalog",
   "main": "src/main/main.js",
   "private": true,
